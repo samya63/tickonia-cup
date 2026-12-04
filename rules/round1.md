@@ -22,6 +22,7 @@ Your firm wants a bot that **earns the spread** in both markets without blowing 
 | CORAL | volatility | 0.4 – 1.0 |
 
 *These ranges are proposed; both players must agree them before committing.*
+
 - Each asset is a **separate exchange** with its own book, cash and risk limits. Cash doesn't move between them.
 - Tick = 1 on both. That's ~1% of the price on SHELLS but ~0.5% on CORAL.
 
@@ -53,7 +54,7 @@ Each `Leg` has the usual Agent methods: `get_market_snapshot`, `get_portfolio`, 
 
 ## Scoring
 - Run PnL = Σ over assets of `cash − 100,000 + position × F_final(asset)`.
-- 10 official seeds, derived from both commitments (see below). Winning a seed is worth 1 point, a tie 0.5 each.
+- 10 official seeds, derived from both players' revealed nonces (see Submission). Winning a seed is worth 1 point, a tie 0.5 each.
 - **A crash or an over-budget bot loses the seed.** The budget is a mean `on_step` time ≤ 2 ms and a maximum ≤ 50 ms. The maximum ignores your first activation (warm-up). If a bot is over budget, the seed is run again (results are identical; only timings change) and the bot forfeits only if it is over budget both times.
 - More points wins the round. If points are tied, the higher mean PnL wins.
 
@@ -81,4 +82,4 @@ The seeds and the model parameters come from both nonces, so neither can be know
 
 ## Baselines to beat in practice
 - `bots/example_bot.py` does nothing and scores 0.
-- A naive quoter that joins the best bid and best ask on both assets (5 lots, re-quoting every activation) earns roughly +8,000 to +11,000 per run (about +9,000 to +10,000 on average over seeds 0–2 with drawn parameters), split fairly evenly between SHELLS and CORAL. Beating that consistently across seeds is a good first target.
+- A naive quoter that joins the best bid and best ask on both assets (5 lots, re-quoting every activation) earned about +10,400 per run on average over practice seeds 0–2 with drawn parameters (+8,700 to +11,900), split roughly evenly between SHELLS and CORAL. Beating that consistently across seeds is a good first target.
