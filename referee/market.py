@@ -8,6 +8,7 @@ Per global event t:
 """
 from __future__ import annotations
 
+import gc
 import math
 import time
 import traceback
@@ -22,7 +23,7 @@ from agents import InformedTrader, LiquidityProvider, NoiseTrader
 from simulator import MarketRecorder, MarketSimulator, RecorderConfig, SimulatorConfig
 
 from .bot_api import ChallengeBot, Leg
-from .fundamentals import BusDriven, ShockBus
+from .fundamentals import BusDriven, Regime, ShockBus
 from .rounds import RoundConfig
 
 _POPULATION = {"NoiseTrader": NoiseTrader, "InformedTrader": InformedTrader,
@@ -66,7 +67,11 @@ class _Contestant:
 
 
 def run_seed(cfg: RoundConfig, bot_classes: dict[str, type], seed: int,
+             regimes: dict[str, list[tuple[int, Regime]]],
              record_dir: Path | None = None, events: int | None = None) -> list[ContestantResult]:
+    """Run one seed with concrete regimes (see rounds.draw_regimes). Deterministic
+    in (cfg, bots, seed, regimes); only the step timings vary between runs."""
+    gc.collect()
     rng = Random(f"referee:{cfg.number}:{seed}")
     names = list(bot_classes)
     ids = [1001, 1002]
@@ -85,7 +90,7 @@ def run_seed(cfg: RoundConfig, bot_classes: dict[str, type], seed: int,
         sim = MarketSimulator(
             SimulatorConfig(seed=sim_seed, time_step=cfg.time_step,
                             initial_reference_price=asset.initial_price, risk_limits=limits),
-            lambda s, a=asset: BusDriven(a.name, bus, a.initial_price, a.regimes, seed=s),
+            lambda s, a=asset: BusDriven(a.name, bus, a.initial_price, regimes[a.name], seed=s),
         )
         if record_dir is not None:
             recorders[asset.name] = MarketRecorder(RecorderConfig())
@@ -100,7 +105,8 @@ def run_seed(cfg: RoundConfig, bot_classes: dict[str, type], seed: int,
         for c in contestants:
             c.legs[asset.name] = sim.add_agent(
                 c.trader_id, Leg, asset.initial_cash,
-                agent_kwargs={"asset": asset.name}, activation_weight=LEG_WEIGHT,
+                agent_kwargs={"asset": asset.name, "position_limit": asset.position_limit},
+                activation_weight=LEG_WEIGHT,
             )
         sim.start()
         sims[asset.name] = sim
@@ -112,7 +118,6 @@ def run_seed(cfg: RoundConfig, bot_classes: dict[str, type], seed: int,
             c.result.crashed = "constructor: " + traceback.format_exc(limit=3)
 
     signal_rngs = {(c.name, a.name): Random(rng.getrandbits(63)) for c in contestants for a in cfg.assets}
-    sample_every = 10
     n_events = cfg.events if events is None else events
 
     for t in range(1, n_events + 1):
@@ -125,11 +130,11 @@ def run_seed(cfg: RoundConfig, bot_classes: dict[str, type], seed: int,
             if rng.random() >= cfg.bot_activation_prob or c.result.crashed or c.bot is None:
                 continue
             _activate(c, cfg, sims, signal_rngs, t)
-        if t % sample_every == 0:
-            for c in contestants:
-                for name, leg in c.legs.items():
-                    pos = abs(leg.get_portfolio().position)
-                    c.result.max_abs_position[name] = max(c.result.max_abs_position.get(name, 0), pos)
+        for c in contestants:  # every event: resting orders can fill whenever a local acts
+            for name, leg in c.legs.items():
+                pos = abs(leg.get_portfolio().position)
+                if pos > c.result.max_abs_position.get(name, 0):
+                    c.result.max_abs_position[name] = pos
 
     for c in contestants:
         r = c.result
@@ -142,10 +147,12 @@ def run_seed(cfg: RoundConfig, bot_classes: dict[str, type], seed: int,
             r.risk_rejects += leg.risk_rejects
             r.orders_sent += leg.orders_sent
         if c.step_times:
+            # The max ignores the first activation, which carries one-off warm-up costs.
+            timed_max = max(c.step_times[1:], default=0.0)
             r.mean_step_ms = 1000 * sum(c.step_times) / len(c.step_times)
-            r.max_step_ms = 1000 * max(c.step_times)
+            r.max_step_ms = 1000 * timed_max
             r.over_budget = (sum(c.step_times) / len(c.step_times) > MEAN_BUDGET_S
-                             or max(c.step_times) > MAX_BUDGET_S)
+                             or timed_max > MAX_BUDGET_S)
         r.activations = len(c.step_times)
 
     if record_dir is not None:

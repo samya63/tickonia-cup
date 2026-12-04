@@ -52,16 +52,25 @@ class ShockBus:
 
 
 class BusDriven(FundamentalModel):
-    """Value driven by a ShockBus, following a schedule of (start_event, Regime)."""
+    """Value driven by a ShockBus, following a schedule of (start_event, Regime).
+
+    Events are numbered from 1. A regime with start k drives the value update of
+    event k and every later event until the next regime starts, so the first
+    regime must start at 1. A switch to an "mr" regime with mean=None anchors at
+    the value reached after event k-1.
+    """
 
     def __init__(self, asset: str, bus: ShockBus, initial_value: float,
                  regimes: list[tuple[int, Regime]], min_value: float = 1.0, seed: int = 0) -> None:
+        regimes = sorted(regimes, key=lambda r: r[0])
+        if not regimes or regimes[0][0] != 1:
+            raise ValueError("first regime must start at event 1")
+        if len({start for start, _ in regimes}) != len(regimes):
+            raise ValueError("two regimes start at the same event")
         super().__init__(initial_value, regimes[0][1].volatility, seed)
-        if not regimes or regimes[0][0] != 0:
-            raise ValueError("first regime must start at event 0")
         self._asset = asset
         self._bus = bus
-        self._regimes = sorted(regimes, key=lambda r: r[0])
+        self._regimes = regimes
         self._min_value = min_value
         self._index = -1
         self._mean = initial_value
@@ -70,7 +79,7 @@ class BusDriven(FundamentalModel):
     def step(self, dt: float = 1.0) -> float:
         dt = super().step(dt)
         self._events += 1
-        while self._index + 1 < len(self._regimes) and self._regimes[self._index + 1][0] < self._events:
+        while self._index + 1 < len(self._regimes) and self._regimes[self._index + 1][0] <= self._events:
             self._index += 1
             regime = self._regimes[self._index][1]
             self._mean = self._F_t if regime.mean is None else regime.mean

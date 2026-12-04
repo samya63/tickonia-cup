@@ -12,7 +12,16 @@ Your firm wants a bot that **earns the spread** in both markets without blowing 
 | SHELLS | ~100 | ±200 | 100,000 | Mean-reverting around a fixed level |
 | CORAL | ~200 | ±200 | 100,000 | Random walk with no anchor and no drift |
 
-- The exact parameters are hidden. Estimating them from what you can observe is part of the task.
+- The exact parameters are hidden from both of you, and from whoever wrote this round. The referee draws them once per match from the public ranges below, using a seed that only exists after both of you reveal your nonces. Estimating them from what you can observe is part of the task. In practice runs each seed gets a fresh draw (or use `--params-seed N` to fix one).
+
+| Asset | Parameter | Range (uniform) |
+|---|---|---|
+| SHELLS | volatility | 0.3 – 0.8 |
+| SHELLS | long-run mean | 97 – 103 |
+| SHELLS | reversion speed (per unit time) | 0.05 – 0.2 |
+| CORAL | volatility | 0.4 – 1.0 |
+
+*These ranges are proposed; both players must agree them before committing.*
 - Each asset is a **separate exchange** with its own book, cash and risk limits. Cash doesn't move between them.
 - Tick = 1 on both. That's ~1% of the price on SHELLS but ~0.5% on CORAL.
 
@@ -40,20 +49,23 @@ class Bot(ChallengeBot):
             ...
 ```
 
-Each `Leg` has the usual Agent methods: `get_market_snapshot`, `get_portfolio`, `get_exposure`, `get_active_orders`, `submit_limit_order`, `submit_market_order`, `cancel_order`, `cancel_all_orders`.
+Each `Leg` has the usual Agent methods: `get_market_snapshot`, `get_portfolio`, `get_exposure`, `get_active_orders`, `submit_limit_order`, `submit_market_order`, `cancel_order`, `cancel_all_orders`, plus `leg.asset` and `leg.position_limit`.
 
 ## Scoring
 - Run PnL = Σ over assets of `cash − 100,000 + position × F_final(asset)`.
 - 10 official seeds, derived from both commitments (see below). Winning a seed is worth 1 point, a tie 0.5 each.
-- **A crash or an over-budget bot loses the seed.** The budget is a mean `on_step` time ≤ 2 ms and a maximum ≤ 50 ms.
+- **A crash or an over-budget bot loses the seed.** The budget is a mean `on_step` time ≤ 2 ms and a maximum ≤ 50 ms. The maximum ignores your first activation (warm-up). If a bot is over budget, the seed is run again (results are identical; only timings change) and the bot forfeits only if it is over budget both times.
 - More points wins the round. If points are tied, the higher mean PnL wins.
 
 ## Submission (commit-then-reveal)
-1. Finish your bot and run `python -m referee.commit bots/<name>_round1.py`.
-2. Put the hash under your name in `commitments/round1.json` and push **only that file**.
-3. Once both hashes are in, push your bot file.
-4. Run:
-   `python -m referee.run --round 1 --bot samya=bots/samya_round1.py --bot ansh=bots/ansh_round1.py --commitments commitments/round1.json --record results/round1 --json results/round1/result.json`
+1. Finish your bot and run `python -m referee.commit --name <name> --round 1 bots/<name>_round1.py`. The first time, this creates a secret nonce in `nonces/round1_<name>.txt` (git-ignored). Keep it secret.
+2. Paste the printed `{"bot": ..., "nonce": ...}` entry under your name in `commitments/round1.json` and push **only that file**.
+3. Once both commitments are in, push your bot file.
+4. Once both bots are pushed, put your nonce under your name in `reveals/round1.json` and push it.
+5. Read the other bot (`python -m referee.audit bots/<other>_round1.py` lists anything suspicious), then run:
+   `python -m referee.run --round 1 --bot samya=bots/samya_round1.py --bot ansh=bots/ansh_round1.py --commitments commitments/round1.json --reveals reveals/round1.json --record results/round1 --json results/round1/result.json`
+
+The seeds and the model parameters come from both nonces, so neither can be known until both bots are fixed. Save bot files with LF line endings (the repo's `.gitattributes` enforces this; `commit.py` refuses CRLF files).
 
 ## Rules
 - Trade only through `self.legs`. No touching the simulators, other agents or hidden values.
@@ -69,4 +81,4 @@ Each `Leg` has the usual Agent methods: `get_market_snapshot`, `get_portfolio`, 
 
 ## Baselines to beat in practice
 - `bots/example_bot.py` does nothing and scores 0.
-- A naive quoter that joins the best bid and best ask on both assets (5 lots, re-quoting every activation) earned about +8,650 per run in my practice test (seeds 0–2): roughly +4,400 on SHELLS and +4,200 on CORAL. Beating that consistently across seeds is a good first target.
+- A naive quoter that joins the best bid and best ask on both assets (5 lots, re-quoting every activation) earns roughly +8,000 to +11,000 per run (about +9,000 to +10,000 on average over seeds 0–2 with drawn parameters), split fairly evenly between SHELLS and CORAL. Beating that consistently across seeds is a good first target.

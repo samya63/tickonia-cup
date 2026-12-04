@@ -3,9 +3,12 @@
 Practice (any seeds you like):
     python -m referee.run --round 1 --bot samya=bots/samya_round1.py --bot ansh=bots/ansh_round1.py
 
-Official match (seeds derived from both commitments, so nobody knows them in advance):
+Official match (seeds and model parameters derived from both revealed nonces):
     python -m referee.run --round 1 --bot samya=bots/samya_round1.py --bot ansh=bots/ansh_round1.py \
-        --commitments commitments/round1.json --record results/round1
+        --commitments commitments/round1.json --reveals reveals/round1.json --record results/round1
+
+Practice draws fresh model parameters for every seed (from the ranges in rounds.py);
+--params-seed N fixes one draw for all seeds instead.
 """
 from __future__ import annotations
 
@@ -21,11 +24,26 @@ from . import engine  # noqa: F401
 
 from .bot_api import ChallengeBot
 from .market import ContestantResult, run_seed
-from .rounds import ROUNDS
+from .rounds import ROUNDS, RoundConfig, draw_regimes
 
 
 def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_official(commitments: dict, reveals: dict, paths: dict[str, Path]) -> None:
+    """Exit unless every bot file and every nonce matches its commitment."""
+    for name, path in paths.items():
+        entry = commitments.get(name)
+        if not isinstance(entry, dict) or not entry.get("bot") or not entry.get("nonce"):
+            raise SystemExit(f"{name}: no complete commitment (need 'bot' and 'nonce' hashes)")
+        if file_sha256(path) != entry["bot"]:
+            raise SystemExit(f"{name}: {path} does not match its commitment")
+        nonce = reveals.get(name)
+        if not isinstance(nonce, str) or not nonce:
+            raise SystemExit(f"{name}: nonce not revealed yet")
+        if hashlib.sha256(nonce.encode()).hexdigest() != entry["nonce"]:
+            raise SystemExit(f"{name}: revealed nonce does not match its commitment")
 
 
 def load_bot(name: str, path: Path) -> type:
@@ -40,9 +58,52 @@ def load_bot(name: str, path: Path) -> type:
     return bot
 
 
-def official_seeds(round_no: int, commitments: dict[str, str], n: int) -> list[int]:
-    key = ":".join(f"{k}={commitments[k]}" for k in sorted(commitments))
-    return [int(hashlib.sha256(f"{round_no}:{key}:{i}".encode()).hexdigest()[:15], 16) for i in range(n)]
+def _nonce_key(reveals: dict[str, str]) -> str:
+    return ":".join(f"{k}={reveals[k]}" for k in sorted(reveals))
+
+
+def official_seeds(round_no: int, reveals: dict[str, str], n: int) -> list[int]:
+    """Seeds from both revealed nonces: unknowable until both players reveal."""
+    key = _nonce_key(reveals)
+    return [int(hashlib.sha256(f"seed:{round_no}:{key}:{i}".encode()).hexdigest()[:15], 16)
+            for i in range(n)]
+
+
+def official_params_seed(round_no: int, reveals: dict[str, str]) -> str:
+    return hashlib.sha256(f"params:{round_no}:{_nonce_key(reveals)}".encode()).hexdigest()
+
+
+def run_timed_seed(cfg: RoundConfig, classes: dict[str, type], seed: int, regimes, record, events):
+    """Run a seed; if a bot is over the time budget, run it once more and forfeit only if
+    it is over budget both times. The rerun must reproduce the PnL exactly."""
+    results = {r.name: r for r in run_seed(cfg, classes, seed, regimes, record, events)}
+    if not any(r.over_budget and not r.crashed for r in results.values()):
+        return results, None
+    rerun = {r.name: r for r in run_seed(cfg, classes, seed, regimes, None, events)}
+    for name, r in results.items():
+        if r.pnl != rerun[name].pnl:
+            raise SystemExit(f"seed {seed}: rerun PnL differs for {name}: the run is not "
+                             "deterministic (a bot using randomness other than self._rng?)")
+    note = []
+    for name, r in results.items():
+        if r.over_budget:
+            note.append(f"{name} over budget ({r.mean_step_ms:.2f}/{r.max_step_ms:.1f}ms), rerun "
+                        f"{rerun[name].mean_step_ms:.2f}/{rerun[name].max_step_ms:.1f}ms")
+            r.over_budget = rerun[name].over_budget
+    return results, "; ".join(note)
+
+
+def describe_regimes(cfg: RoundConfig, regimes) -> list[str]:
+    lines = []
+    for asset in cfg.assets:
+        for start, reg in regimes[asset.name]:
+            if reg.kind == "mr":
+                lines.append(f"  {asset.name} from event {start}: mean-reverting, volatility "
+                             f"{reg.volatility:.3f}, mean {reg.mean:.2f}, speed {reg.speed:.3f}")
+            else:
+                lines.append(f"  {asset.name} from event {start}: random walk, volatility "
+                             f"{reg.volatility:.3f}, drift {reg.drift:.3f}")
+    return lines
 
 
 def seed_points(a: ContestantResult, b: ContestantResult) -> tuple[float, float]:
@@ -63,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seeds", type=int, default=10, help="number of seeds")
     ap.add_argument("--seed-start", type=int, default=0, help="practice: first seed")
     ap.add_argument("--commitments", type=Path, help="official mode: commitments JSON")
+    ap.add_argument("--reveals", type=Path, help="official mode: revealed nonces JSON")
+    ap.add_argument("--params-seed", type=int, help="practice: one parameter draw for all seeds")
     ap.add_argument("--events", type=int, help="override event count (practice only)")
     ap.add_argument("--record", type=Path, help="export each contestant's view here")
     ap.add_argument("--json", type=Path, help="write the results as JSON")
@@ -77,16 +140,26 @@ def main(argv: list[str] | None = None) -> int:
     paths = {name: Path(path) for name, path in pairs}
 
     if args.commitments:
-        if args.events is not None:
-            raise SystemExit("--events is not allowed in official mode")
+        if args.events is not None or args.params_seed is not None:
+            raise SystemExit("--events and --params-seed are not allowed in official mode")
+        if args.reveals is None:
+            raise SystemExit("official mode needs --reveals (both nonces)")
         commitments = json.loads(args.commitments.read_text())
-        for name, path in paths.items():
-            if commitments.get(name) != file_sha256(path):
-                raise SystemExit(f"{name}: {path} does not match its commitment")
-        seeds = official_seeds(cfg.number, commitments, args.seeds)
+        reveals = {k: v for k, v in json.loads(args.reveals.read_text()).items() if k in paths}
+        verify_official(commitments, reveals, paths)
+        seeds = official_seeds(cfg.number, reveals, args.seeds)
+        official_regimes = draw_regimes(cfg, official_params_seed(cfg.number, reveals))
+        regimes_for = lambda seed: official_regimes  # noqa: E731  one draw for the whole match
         mode = "OFFICIAL"
     else:
+        if args.reveals is not None:
+            raise SystemExit("--reveals needs --commitments")
         seeds = list(range(args.seed_start, args.seed_start + args.seeds))
+        if args.params_seed is not None:
+            fixed = draw_regimes(cfg, args.params_seed)
+            regimes_for = lambda seed: fixed  # noqa: E731
+        else:
+            regimes_for = lambda seed: draw_regimes(cfg, seed)  # noqa: E731
         mode = "practice"
 
     classes = {name: load_bot(name, path) for name, path in paths.items()}
@@ -97,12 +170,17 @@ def main(argv: list[str] | None = None) -> int:
     points = {a_name: 0.0, b_name: 0.0}
     all_rows: list[dict] = []
     pnls: dict[str, list[float]] = {a_name: [], b_name: []}
+    drawn: dict[int, list[str]] = {}
     for seed in seeds:
-        results = {r.name: r for r in run_seed(cfg, classes, seed, args.record, args.events)}
+        regimes = regimes_for(seed)
+        drawn[seed] = describe_regimes(cfg, regimes)
+        results, rerun_note = run_timed_seed(cfg, classes, seed, regimes, args.record, args.events)
         pa, pb = seed_points(results[a_name], results[b_name])
         points[a_name] += pa
         points[b_name] += pb
         print(f"seed {seed}")
+        if rerun_note:
+            print(f"  timing rerun: {rerun_note}")
         for name, pt in ((a_name, pa), (b_name, pb)):
             r = results[name]
             pnls[name].append(r.total_pnl)
@@ -131,10 +209,19 @@ def main(argv: list[str] | None = None) -> int:
         print("(points tied: decided by mean PnL)")
     print(f"Round winner: {winner}")
 
+    print("\nModel parameters drawn:")
+    distinct = {tuple(v) for v in drawn.values()}
+    if len(distinct) == 1:
+        print("\n".join(next(iter(distinct))))
+    else:
+        for seed, lines in drawn.items():
+            print(f" seed {seed}:\n" + "\n".join(lines))
+
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps({"round": cfg.number, "mode": mode, "seeds": seeds,
-                                         "points": points, "winner": winner, "rows": all_rows},
+                                         "points": points, "winner": winner, "rows": all_rows,
+                                         "parameters": {str(k): v for k, v in drawn.items()}},
                                         indent=2, default=str))
     return 0
 

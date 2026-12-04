@@ -9,6 +9,7 @@ TradingSystem `Agent`, so it has the usual methods:
     leg.submit_limit_order(side, price, qty, timestamp)
     leg.submit_market_order(side, qty, timestamp)
     leg.cancel_order(order_id) / leg.cancel_all_orders()
+    leg.asset / leg.position_limit
 
 Your bot file must define exactly one class named `Bot` subclassing `ChallengeBot`.
 """
@@ -31,9 +32,11 @@ class Leg(Agent):
     on_step does nothing); the referee activates the whole bot instead.
     """
 
-    def __init__(self, trader_id: int, gateway: tc.TradingGateway, seed=None, asset: str = "") -> None:
+    def __init__(self, trader_id: int, gateway: tc.TradingGateway, seed=None, asset: str = "",
+                 position_limit: int = 0) -> None:
         super().__init__(trader_id, gateway, seed)
         self.asset = asset
+        self.position_limit = position_limit  # |position + same-side open orders| must stay <= this
         self.risk_rejects = 0
         self.orders_sent = 0
 
