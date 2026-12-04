@@ -4,6 +4,7 @@ A Prosperity-style bot-vs-bot challenge on the [TradingSystem](https://github.co
 
 - Overall rules and round plan: `rules/README.md`
 - Current round: `rules/round1.md`
+- **Bot writer's manual:** `docs/TradingSims-Bot-Manual.pdf` (source: `docs/manual.md`): everything you need to write, test and submit a bot
 
 ## Setup (WSL/Linux)
 ```sh
