@@ -126,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     if points[a_name] != points[b_name]:
         winner = max(points, key=points.get)
     else:
-        winner = max(pnls, key=lambda n: statistics.mean(pnls[n]))
+        ma, mb = statistics.mean(pnls[a_name]), statistics.mean(pnls[b_name])
+        winner = a_name if ma > mb else b_name if mb > ma else "tie"
         print("(points tied: decided by mean PnL)")
     print(f"Round winner: {winner}")
 
