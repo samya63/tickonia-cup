@@ -1,4 +1,4 @@
-# TradingSims: Samya vs Ansh
+# TradingSims
 
 A Prosperity-style bot-vs-bot challenge on the [TradingSystem](https://github.com/samya63/TradingSystem) engine, pinned at `v0.3.0`.
 
